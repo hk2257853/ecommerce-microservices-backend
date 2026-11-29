@@ -34,6 +34,7 @@
   - [At Scale Implementation](#distributed-systems--how-our-implementations-change-at-scale)
 - [Multi-Instance Service Architecture](#multi-instance-service-architecture-nginx--multiple-app-nodes)
 - [Hot-SKU Stock Contention (Atomic Stock Updates)](#hot-sku-stock-contention-why-optimistic-locking-rejected-valid-orders--how-we-fixed-it)
+- [Duplicate-Order Guarantee (DB Idempotency Fallback)](#duplicate-order-guarantee-zero-duplicates-even-when-redis-fails-open)
 
 ---
 
@@ -1389,4 +1390,16 @@ Same pattern applies to Kafka publish failures, cache misses, etc.
      Postgres locks that row briefly, checks the **latest** committed stock (`quantity >= :qty`), subtracts `:qty`, and returns `1` row updated. It only returns `0` (triggering `400 Insufficient Stock`) when stock actually runs out.
   2. **Sort cart items by `productId` (deadlock prevention — whenever you use pessimistic locks, always watch for deadlocks):** Since Postgres holds row locks until `@Transactional` commits, Buyer A ordering `[X, Y]` and Buyer B ordering `[Y, X]` can deadlock waiting on each other. Sorting `productId` ascending enforces a consistent lock order (`[X]` then `[Y]`), eliminating deadlocks and merging duplicate product rows in the same cart.
   3. **Reserve stock last + `@Transactional` rollback:** Stock decrement runs right after saving `orders` and `outbox_events` so hot product row locks are held for the shortest window. If item `Y` fails stock check, `@Transactional` automatically rolls back `order`, `outbox_events`, and item `X`'s decrement.
+
+---
+
+## Duplicate-Order Guarantee (Zero Duplicates Even When Redis Fails Open)
+
+- **The problem:** When Redis goes down, our circuit breaker lets orders through ("fails open") so shoppers aren't blocked — which meant double-clicks and retries could reach Postgres and create duplicate orders.
+- **How we fixed it (2-layer idempotency: Redis + Postgres):**
+  1. **Layer 1 — Redis (fast path):** `SETNX` + cached response catches double-clicks in memory without touching Postgres.
+  2. **Layer 2 — Postgres (safety net):** Added `UNIQUE (idempotency_key)` on `orders` (`V3` Flyway migration). If Redis fails open or expires a key, Postgres rejects the duplicate insert and returns the original `201` order instead.
+  3. **Why `OrderPersistenceService` owns `@Transactional`:** Postgres aborts a transaction the moment a unique-key error happens, so the failed insert must roll back first before `OrderService` opens a fresh read to return the winning order (and keeps Redis waits from holding DB connections).
+  4. **Lifecycle:** `Redis SETNX ("PROCESSING")` → `Postgres commit (orders + idempotency_key)` → `Redis save (201 JSON)` *(caching after DB commit ensures we never cache a rolled-back order).*
+
 

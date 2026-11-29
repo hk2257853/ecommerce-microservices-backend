@@ -18,12 +18,14 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class OrderFactory {
 
-    public Order createOrder(User user, List<OrderItemRequest> itemRequests, List<Product> products) {
+    public Order createOrder(User user, List<OrderItemRequest> itemRequests, List<Product> products,
+            String idempotencyKey) {
         List<OrderItem> orderItems = createOrderItems(itemRequests, products);
         BigDecimal totalAmount = calculateTotalAmount(orderItems);
 
         Order order = Order.builder()
                 .user(user)
+                .idempotencyKey(idempotencyKey)
                 .totalAmount(totalAmount)
                 .status(OrderStatus.PENDING)
                 .orderItems(orderItems)

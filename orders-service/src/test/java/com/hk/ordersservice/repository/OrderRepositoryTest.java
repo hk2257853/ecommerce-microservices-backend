@@ -8,11 +8,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -132,5 +134,47 @@ class OrderRepositoryTest {
 
         assertNotNull(userCancelledOrders);
         assertTrue(userCancelledOrders.isEmpty());
+    }
+
+    @Test
+    void testFindByIdempotencyKey() {
+        Order savedOrder = entityManager.persistAndFlush(Order.builder()
+                .user(testUser)
+                .idempotencyKey("idem-key-find-1")
+                .totalAmount(new BigDecimal("42.00"))
+                .status(OrderStatus.PENDING)
+                .createdAt(LocalDateTime.now())
+                .updatedAt(LocalDateTime.now())
+                .build());
+        entityManager.clear();
+
+        Optional<Order> found = orderRepository.findByIdempotencyKey("idem-key-find-1");
+
+        assertTrue(found.isPresent());
+        assertEquals(savedOrder.getId(), found.get().getId());
+        assertEquals(testUser.getId(), found.get().getUser().getId());
+    }
+
+    @Test
+    void testDuplicateIdempotencyKeyRejectedByUniqueConstraint() {
+        entityManager.persistAndFlush(Order.builder()
+                .user(testUser)
+                .idempotencyKey("idem-key-unique-1")
+                .totalAmount(new BigDecimal("42.00"))
+                .status(OrderStatus.PENDING)
+                .createdAt(LocalDateTime.now())
+                .updatedAt(LocalDateTime.now())
+                .build());
+
+        assertThrows(DataIntegrityViolationException.class, () -> {
+            orderRepository.saveAndFlush(Order.builder()
+                    .user(testUser)
+                    .idempotencyKey("idem-key-unique-1")
+                    .totalAmount(new BigDecimal("42.00"))
+                    .status(OrderStatus.PENDING)
+                    .createdAt(LocalDateTime.now())
+                    .updatedAt(LocalDateTime.now())
+                    .build());
+        });
     }
 }

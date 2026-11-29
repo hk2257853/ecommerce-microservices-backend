@@ -16,10 +16,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -59,7 +58,8 @@ class OrderServiceTest {
         @Mock
         private OrderEventPublisherIF orderEventPublisher;
 
-        @InjectMocks
+        private OrderPersistenceService orderPersistenceService;
+
         private OrderService orderService;
 
         private User testUser;
@@ -72,6 +72,20 @@ class OrderServiceTest {
 
         @BeforeEach
         void setUp() {
+                orderPersistenceService = new OrderPersistenceService(
+                                orderRepository,
+                                userRepository,
+                                productRepository,
+                                orderFactory,
+                                orderMapper,
+                                orderEventPublisher);
+                orderService = new OrderService(
+                                orderRepository,
+                                orderItemRepository,
+                                orderMapper,
+                                idempotencyService,
+                                orderPersistenceService);
+
                 // Generate unique idempotency key for each test
                 testIdempotencyKey = UUID.randomUUID().toString();
 
@@ -152,7 +166,7 @@ class OrderServiceTest {
                                 .thenReturn(1);
                 when(productRepository.decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class)))
                                 .thenReturn(1);
-                when(orderFactory.createOrder(eq(testUser), any(), any()))
+                when(orderFactory.createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey)))
                                 .thenReturn(testOrder);
                 when(orderRepository.save(testOrder)).thenReturn(testOrder);
                 when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
@@ -188,7 +202,7 @@ class OrderServiceTest {
                 verify(productRepository).findAllById(Arrays.asList(1L, 2L));
                 verify(productRepository).decrementStockIfAvailable(eq(1L), eq(2), any(LocalDateTime.class));
                 verify(productRepository).decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class));
-                verify(orderFactory).createOrder(eq(testUser), any(), any());
+                verify(orderFactory).createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey));
                 verify(orderRepository).save(testOrder);
                 verify(orderMapper).toOrderResponse(testOrder);
                 verify(idempotencyService).save("orders", "create", testIdempotencyKey, orderResponse);
@@ -219,7 +233,7 @@ class OrderServiceTest {
                 verify(idempotencyService).clear("orders", "create", testIdempotencyKey);
                 verify(userRepository).findById(1L);
                 verify(productRepository, never()).findAllById(any());
-                verify(orderFactory, never()).createOrder(any(), any(), any());
+                verify(orderFactory, never()).createOrder(any(), any(), any(), any());
                 verify(orderRepository, never()).save(any());
                 verify(orderMapper, never()).toOrderResponse(any());
         }
@@ -247,7 +261,7 @@ class OrderServiceTest {
                 verify(idempotencyService).clear("orders", "create", testIdempotencyKey);
                 verify(userRepository).findById(1L);
                 verify(productRepository).findAllById(Arrays.asList(1L, 2L));
-                verify(orderFactory, never()).createOrder(any(), any(), any());
+                verify(orderFactory, never()).createOrder(any(), any(), any(), any());
                 verify(orderRepository, never()).save(any());
                 verify(orderMapper, never()).toOrderResponse(any());
         }
@@ -384,7 +398,7 @@ class OrderServiceTest {
                 verify(idempotencyService).clear("orders", "create", testIdempotencyKey);
                 verify(userRepository).findById(1L);
                 verify(productRepository).findAllById(Arrays.asList(2L));
-                verify(orderFactory, never()).createOrder(any(), any(), any());
+                verify(orderFactory, never()).createOrder(any(), any(), any(), any());
                 verify(orderRepository, never()).save(any());
                 verify(productRepository, never()).save(any(Product.class));
         }
@@ -402,7 +416,7 @@ class OrderServiceTest {
                                 .thenReturn(1);
                 when(productRepository.decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class)))
                                 .thenReturn(1);
-                when(orderFactory.createOrder(eq(testUser), any(), any()))
+                when(orderFactory.createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey)))
                                 .thenReturn(testOrder);
                 when(orderRepository.save(testOrder)).thenReturn(testOrder);
                 when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
@@ -440,7 +454,8 @@ class OrderServiceTest {
                                 .thenReturn(Arrays.asList(testProduct1, testProduct2));
                 when(productRepository.decrementStockIfAvailable(anyLong(), anyInt(), any(LocalDateTime.class)))
                                 .thenReturn(1);
-                when(orderFactory.createOrder(eq(testUser), any(), any())).thenReturn(testOrder);
+                when(orderFactory.createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey)))
+                                .thenReturn(testOrder);
                 when(orderRepository.save(testOrder)).thenReturn(testOrder);
                 when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
                 doNothing().when(idempotencyService).save("orders", "create", testIdempotencyKey, orderResponse);
@@ -471,7 +486,8 @@ class OrderServiceTest {
                                 .thenReturn(Arrays.asList(testProduct1));
                 when(productRepository.decrementStockIfAvailable(eq(1L), eq(5), any(LocalDateTime.class)))
                                 .thenReturn(1);
-                when(orderFactory.createOrder(eq(testUser), any(), any())).thenReturn(testOrder);
+                when(orderFactory.createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey)))
+                                .thenReturn(testOrder);
                 when(orderRepository.save(testOrder)).thenReturn(testOrder);
                 when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
                 doNothing().when(idempotencyService).save("orders", "create", testIdempotencyKey, orderResponse);
@@ -492,7 +508,8 @@ class OrderServiceTest {
                 when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
                 when(productRepository.findAllById(Arrays.asList(1L, 2L)))
                                 .thenReturn(Arrays.asList(testProduct1, testProduct2));
-                when(orderFactory.createOrder(eq(testUser), any(), any())).thenReturn(testOrder);
+                when(orderFactory.createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey)))
+                                .thenReturn(testOrder);
                 when(orderRepository.save(testOrder)).thenReturn(testOrder);
                 when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
                 doNothing().when(orderEventPublisher).publishOrderCreated(any());
@@ -528,7 +545,7 @@ class OrderServiceTest {
                                 OrderResponse.class);
                 verify(userRepository, never()).findById(any());
                 verify(productRepository, never()).findAllById(any());
-                verify(orderFactory, never()).createOrder(any(), any(), any());
+                verify(orderFactory, never()).createOrder(any(), any(), any(), any());
                 verify(orderRepository, never()).save(any());
                 verify(idempotencyService, never()).save(any(), any(), any(), any());
         }
@@ -560,5 +577,68 @@ class OrderServiceTest {
                                                                                                                        // twice
                 verify(idempotencyService).tryStart("orders", "create", testIdempotencyKey);
                 verifyNoInteractions(userRepository, productRepository, orderFactory, orderRepository);
+        }
+
+        @Test
+        void testCreateOrderFallsBackToDbLookupWhenRedisFailsOpen() {
+                when(idempotencyService.get("orders", "create", testIdempotencyKey, OrderResponse.class))
+                                .thenReturn(null);
+                when(idempotencyService.tryStart("orders", "create", testIdempotencyKey)).thenReturn(true);
+                when(orderRepository.findByIdempotencyKey(testIdempotencyKey)).thenReturn(Optional.of(testOrder));
+                when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
+
+                OrderResponse result = orderService.createOrder(orderRequest);
+
+                assertEquals(orderResponse.getOrderId(), result.getOrderId());
+                verify(orderRepository).findByIdempotencyKey(testIdempotencyKey);
+                verify(idempotencyService).save("orders", "create", testIdempotencyKey, orderResponse);
+                verifyNoInteractions(userRepository, productRepository, orderFactory, orderEventPublisher);
+                verify(orderRepository, never()).save(any());
+        }
+
+        @Test
+        void testCreateOrderRecoversFromConcurrentDuplicateKeyInsertInDb() {
+                when(idempotencyService.get("orders", "create", testIdempotencyKey, OrderResponse.class))
+                                .thenReturn(null);
+                when(idempotencyService.tryStart("orders", "create", testIdempotencyKey)).thenReturn(true);
+                when(orderRepository.findByIdempotencyKey(testIdempotencyKey))
+                                .thenReturn(Optional.empty())
+                                .thenReturn(Optional.of(testOrder));
+                when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
+                when(productRepository.findAllById(Arrays.asList(1L, 2L)))
+                                .thenReturn(Arrays.asList(testProduct1, testProduct2));
+                when(orderFactory.createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey)))
+                                .thenReturn(testOrder);
+                when(orderRepository.save(testOrder))
+                                .thenThrow(new DataIntegrityViolationException("uk_orders_idempotency_key"));
+                when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
+
+                OrderResponse result = orderService.createOrder(orderRequest);
+
+                assertEquals(orderResponse.getOrderId(), result.getOrderId());
+                verify(orderRepository, times(2)).findByIdempotencyKey(testIdempotencyKey);
+                verify(idempotencyService).save("orders", "create", testIdempotencyKey, orderResponse);
+                verify(idempotencyService, never()).clear(any(), any(), any());
+                verifyNoInteractions(orderEventPublisher);
+        }
+
+        @Test
+        void testCreateOrderRethrowsNonIdempotencyDataIntegrityViolationAndClearsLock() {
+                when(idempotencyService.get("orders", "create", testIdempotencyKey, OrderResponse.class))
+                                .thenReturn(null);
+                when(idempotencyService.tryStart("orders", "create", testIdempotencyKey)).thenReturn(true);
+                when(orderRepository.findByIdempotencyKey(testIdempotencyKey)).thenReturn(Optional.empty());
+                when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
+                when(productRepository.findAllById(Arrays.asList(1L, 2L)))
+                                .thenReturn(Arrays.asList(testProduct1, testProduct2));
+                when(orderFactory.createOrder(eq(testUser), any(), any(), eq(testIdempotencyKey)))
+                                .thenReturn(testOrder);
+                when(orderRepository.save(testOrder))
+                                .thenThrow(new DataIntegrityViolationException("fk_orders_user violation"));
+
+                assertThrows(DataIntegrityViolationException.class, () -> orderService.createOrder(orderRequest));
+
+                verify(idempotencyService).clear("orders", "create", testIdempotencyKey);
+                verify(idempotencyService, never()).save(any(), any(), any(), any());
         }
 }
