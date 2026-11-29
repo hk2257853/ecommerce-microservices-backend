@@ -18,7 +18,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -77,36 +80,33 @@ public class OrderService {
                                         .orElseThrow(() -> new ResourceNotFoundException("User", "id",
                                                         request.getUserId()));
 
-                        List<Long> productIds = request.getItems().stream()
-                                        .map(OrderItemRequest::getProductId)
-                                        .collect(Collectors.toList());
+                        Map<Long, Integer> sortedQuantitiesByProductId = aggregateSortedQuantities(request.getItems());
+                        List<Long> sortedProductIds = List.copyOf(sortedQuantitiesByProductId.keySet());
 
-                        List<Product> products = productRepository.findAllById(productIds);
+                        List<Product> products = productRepository.findAllById(sortedProductIds);
 
-                        if (products.size() != request.getItems().size()) {
+                        if (products.size() != sortedProductIds.size()) {
                                 throw new ResourceNotFoundException("One or more products not found");
                         }
 
-                        // Validate all preconditions (sufficient stock, valid products, etc.) here -
-                        // factory assumes clean, trusted input
-                        request.getItems().forEach(itemRequest -> {
-                                Product product = findProductById(products, itemRequest.getProductId());
-                                if (product.getQuantity() < itemRequest.getQuantity()) {
+                        // Fast pre-check on aggregated per-product quantities; atomic UPDATE below enforces concurrency safety
+                        sortedQuantitiesByProductId.forEach((productId, requestedQuantity) -> {
+                                Product product = findProductById(products, productId);
+                                if (product.getQuantity() < requestedQuantity) {
                                         throw new InsufficientStockException(
                                                         product.getId(),
                                                         product.getName(),
-                                                        itemRequest.getQuantity(),
+                                                        requestedQuantity,
                                                         product.getQuantity());
                                 }
                         });
 
                         Order order = orderFactory.createOrder(user, request.getItems(), products);
                         Order savedOrder = orderRepository.save(order);
-                        decrementStock(request.getItems(), products);
 
                         OrderResponse orderResponse = orderMapper.toOrderResponse(savedOrder);
 
-                        // Enqueue order created event in the same DB transaction before caching idempotency
+                        // Enqueue order created event in the same DB transaction before acquiring hot-SKU locks
                         OrderCreatedEvent event = OrderCreatedEvent.builder()
                                         .orderId(savedOrder.getId())
                                         .userId(savedOrder.getUser().getId())
@@ -114,6 +114,9 @@ public class OrderService {
                                         .createdAt(savedOrder.getCreatedAt())
                                         .build();
                         orderEventPublisher.publishOrderCreated(event);
+
+                        // Reserve stock last inside the DB transaction so shared product row locks are held for the shortest possible window
+                        decrementStockAtomically(sortedQuantitiesByProductId, products);
 
                         // Store idempotency mapping with full OrderResponse
                         idempotencyService.save("orders", "create", request.getIdempotencyKey(), orderResponse);
@@ -148,11 +151,25 @@ public class OrderService {
                                 .collect(Collectors.toList());
         }
 
-        private void decrementStock(List<OrderItemRequest> items, List<Product> products) {
-                items.forEach(itemRequest -> {
-                        Product product = findProductById(products, itemRequest.getProductId());
-                        product.setQuantity(product.getQuantity() - itemRequest.getQuantity());
-                        productRepository.save(product);
+        private Map<Long, Integer> aggregateSortedQuantities(List<OrderItemRequest> items) {
+                Map<Long, Integer> quantitiesByProductId = new TreeMap<>();
+                items.forEach(item -> quantitiesByProductId.merge(item.getProductId(), item.getQuantity(), Integer::sum));
+                return quantitiesByProductId;
+        }
+
+        private void decrementStockAtomically(Map<Long, Integer> sortedQuantitiesByProductId, List<Product> products) {
+                LocalDateTime now = LocalDateTime.now();
+                sortedQuantitiesByProductId.forEach((productId, requestedQuantity) -> {
+                        int updatedRows = productRepository.decrementStockIfAvailable(productId, requestedQuantity, now);
+                        if (updatedRows == 0) {
+                                Product product = findProductById(products, productId);
+                                int availableNow = productRepository.findQuantityById(productId).orElse(0);
+                                throw new InsufficientStockException(
+                                                product.getId(),
+                                                product.getName(),
+                                                requestedQuantity,
+                                                availableNow);
+                        }
                 });
         }
 

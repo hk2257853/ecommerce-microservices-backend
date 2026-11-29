@@ -15,6 +15,7 @@ import com.hk.ordersservice.repository.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -147,6 +148,10 @@ class OrderServiceTest {
                 when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
                 when(productRepository.findAllById(Arrays.asList(1L, 2L)))
                                 .thenReturn(Arrays.asList(testProduct1, testProduct2));
+                when(productRepository.decrementStockIfAvailable(eq(1L), eq(2), any(LocalDateTime.class)))
+                                .thenReturn(1);
+                when(productRepository.decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class)))
+                                .thenReturn(1);
                 when(orderFactory.createOrder(eq(testUser), any(), any()))
                                 .thenReturn(testOrder);
                 when(orderRepository.save(testOrder)).thenReturn(testOrder);
@@ -181,6 +186,8 @@ class OrderServiceTest {
                 verify(idempotencyService).tryStart("orders", "create", testIdempotencyKey);
                 verify(userRepository).findById(1L);
                 verify(productRepository).findAllById(Arrays.asList(1L, 2L));
+                verify(productRepository).decrementStockIfAvailable(eq(1L), eq(2), any(LocalDateTime.class));
+                verify(productRepository).decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class));
                 verify(orderFactory).createOrder(eq(testUser), any(), any());
                 verify(orderRepository).save(testOrder);
                 verify(orderMapper).toOrderResponse(testOrder);
@@ -391,6 +398,10 @@ class OrderServiceTest {
                 when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
                 when(productRepository.findAllById(Arrays.asList(1L, 2L)))
                                 .thenReturn(Arrays.asList(testProduct1, testProduct2));
+                when(productRepository.decrementStockIfAvailable(eq(1L), eq(2), any(LocalDateTime.class)))
+                                .thenReturn(1);
+                when(productRepository.decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class)))
+                                .thenReturn(1);
                 when(orderFactory.createOrder(eq(testUser), any(), any()))
                                 .thenReturn(testOrder);
                 when(orderRepository.save(testOrder)).thenReturn(testOrder);
@@ -405,24 +416,98 @@ class OrderServiceTest {
                 // Assert
                 assertNotNull(result);
 
-                // Verify stock was decremented
-                verify(productRepository, times(2)).save(any(Product.class));
+                // Verify atomic stock updates were used and entity save() was skipped
+                verify(productRepository).decrementStockIfAvailable(eq(1L), eq(2), any(LocalDateTime.class));
+                verify(productRepository).decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class));
+                verify(productRepository, never()).save(any(Product.class));
+        }
 
-                // Verify product quantities were updated correctly
-                verify(productRepository)
-                                .save(argThat(product -> product.getId().equals(1L) && product.getQuantity().equals(8) // 10
-                                                                                                                       // -
-                                                                                                                       // 2
-                                                                                                                       // =
-                                                                                                                       // 8
-                                ));
-                verify(productRepository)
-                                .save(argThat(product -> product.getId().equals(2L) && product.getQuantity().equals(4) // 5
-                                                                                                                       // -
-                                                                                                                       // 1
-                                                                                                                       // =
-                                                                                                                       // 4
-                                ));
+        @Test
+        void testCreateOrderDecrementsStockInSortedProductIdOrder() {
+                OrderCreateRequest reverseOrderRequest = OrderCreateRequest.builder()
+                                .userId(1L)
+                                .idempotencyKey(testIdempotencyKey)
+                                .items(Arrays.asList(
+                                                OrderItemRequest.builder().productId(2L).quantity(1).build(),
+                                                OrderItemRequest.builder().productId(1L).quantity(2).build()))
+                                .build();
+
+                when(idempotencyService.get("orders", "create", testIdempotencyKey, OrderResponse.class))
+                                .thenReturn(null);
+                when(idempotencyService.tryStart("orders", "create", testIdempotencyKey)).thenReturn(true);
+                when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
+                when(productRepository.findAllById(Arrays.asList(1L, 2L)))
+                                .thenReturn(Arrays.asList(testProduct1, testProduct2));
+                when(productRepository.decrementStockIfAvailable(anyLong(), anyInt(), any(LocalDateTime.class)))
+                                .thenReturn(1);
+                when(orderFactory.createOrder(eq(testUser), any(), any())).thenReturn(testOrder);
+                when(orderRepository.save(testOrder)).thenReturn(testOrder);
+                when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
+                doNothing().when(idempotencyService).save("orders", "create", testIdempotencyKey, orderResponse);
+                doNothing().when(orderEventPublisher).publishOrderCreated(any());
+
+                orderService.createOrder(reverseOrderRequest);
+
+                InOrder inOrder = inOrder(productRepository);
+                inOrder.verify(productRepository).decrementStockIfAvailable(eq(1L), eq(2), any(LocalDateTime.class));
+                inOrder.verify(productRepository).decrementStockIfAvailable(eq(2L), eq(1), any(LocalDateTime.class));
+        }
+
+        @Test
+        void testCreateOrderMergesDuplicateProductItemsBeforeDecrement() {
+                OrderCreateRequest duplicateProductRequest = OrderCreateRequest.builder()
+                                .userId(1L)
+                                .idempotencyKey(testIdempotencyKey)
+                                .items(Arrays.asList(
+                                                OrderItemRequest.builder().productId(1L).quantity(2).build(),
+                                                OrderItemRequest.builder().productId(1L).quantity(3).build()))
+                                .build();
+
+                when(idempotencyService.get("orders", "create", testIdempotencyKey, OrderResponse.class))
+                                .thenReturn(null);
+                when(idempotencyService.tryStart("orders", "create", testIdempotencyKey)).thenReturn(true);
+                when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
+                when(productRepository.findAllById(Arrays.asList(1L)))
+                                .thenReturn(Arrays.asList(testProduct1));
+                when(productRepository.decrementStockIfAvailable(eq(1L), eq(5), any(LocalDateTime.class)))
+                                .thenReturn(1);
+                when(orderFactory.createOrder(eq(testUser), any(), any())).thenReturn(testOrder);
+                when(orderRepository.save(testOrder)).thenReturn(testOrder);
+                when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
+                doNothing().when(idempotencyService).save("orders", "create", testIdempotencyKey, orderResponse);
+                doNothing().when(orderEventPublisher).publishOrderCreated(any());
+
+                orderService.createOrder(duplicateProductRequest);
+
+                verify(productRepository, times(1))
+                                .decrementStockIfAvailable(eq(1L), eq(5), any(LocalDateTime.class));
+        }
+
+        @Test
+        void testCreateOrderAtomicDecrementRaceLostThrowsInsufficientStock() {
+                when(idempotencyService.get("orders", "create", testIdempotencyKey, OrderResponse.class))
+                                .thenReturn(null);
+                when(idempotencyService.tryStart("orders", "create", testIdempotencyKey)).thenReturn(true);
+                doNothing().when(idempotencyService).clear("orders", "create", testIdempotencyKey);
+                when(userRepository.findById(1L)).thenReturn(Optional.of(testUser));
+                when(productRepository.findAllById(Arrays.asList(1L, 2L)))
+                                .thenReturn(Arrays.asList(testProduct1, testProduct2));
+                when(orderFactory.createOrder(eq(testUser), any(), any())).thenReturn(testOrder);
+                when(orderRepository.save(testOrder)).thenReturn(testOrder);
+                when(orderMapper.toOrderResponse(testOrder)).thenReturn(orderResponse);
+                doNothing().when(orderEventPublisher).publishOrderCreated(any());
+                when(productRepository.decrementStockIfAvailable(eq(1L), eq(2), any(LocalDateTime.class)))
+                                .thenReturn(0);
+                when(productRepository.findQuantityById(1L)).thenReturn(Optional.of(1));
+
+                InsufficientStockException exception = assertThrows(
+                                InsufficientStockException.class,
+                                () -> orderService.createOrder(orderRequest));
+
+                assertTrue(exception.getMessage().contains("Product 1"));
+                assertTrue(exception.getMessage().contains("Available: 1"));
+                verify(idempotencyService).clear("orders", "create", testIdempotencyKey);
+                verify(idempotencyService, never()).save(any(), any(), any(), any());
         }
 
         @Test

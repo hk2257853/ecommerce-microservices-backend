@@ -33,6 +33,7 @@
   - [Core Concepts](#distributed-systems--sde-2-concepts)
   - [At Scale Implementation](#distributed-systems--how-our-implementations-change-at-scale)
 - [Multi-Instance Service Architecture](#multi-instance-service-architecture-nginx--multiple-app-nodes)
+- [Hot-SKU Stock Contention (Atomic Stock Updates)](#hot-sku-stock-contention-why-optimistic-locking-rejected-valid-orders--how-we-fixed-it)
 
 ---
 
@@ -1368,3 +1369,24 @@ Same pattern applies to Kafka publish failures, cache misses, etc.
 - **Redis owns shared request state:** rate limiting (Lua script) and idempotency (`SETNX`) live in Redis, so 2 nodes share the same limits and duplicate checks.
 - **Postgres owns concurrency & outbox handoff:** `@Version` prevents double-selling stock across nodes, and `OutboxRelay` uses `SKIP LOCKED` + `reclaimStaleProcessing` (`60s`) so surviving nodes pick up work orphaned by a crashed node.
 - **Production sizing & drains:** `nodes × Hikari max < Postgres max_connections` (e.g., `2 × 30 = 60 < 100`), plus `server.shutdown: graceful` and readiness/liveness probes for rolling restarts.
+
+---
+
+## Hot-SKU Stock Contention (Why Optimistic Locking Rejected Valid Orders & How We Fixed It)
+
+- **What happened earlier during load testing:** In Scenario 6 (`100` concurrent buyers across 2 nodes behind Nginx), **`2,076` out of `26,490` orders (~7.8%) failed with `409 Conflict`**, even though each product had `1,000,000` units left.
+- **Why it broke (Optimistic `@Version` locking in Java):**
+  - Both nodes read the same product (`quantity = 1000, version = 5`), subtracted in Java (`999`), and told Postgres *"save `999`, only if `version` is still `5`"*.
+  - Whichever node committed 1ms later failed the `version = 5` check and rejected a valid shopper with `409 Conflict`, even with `999` items still in stock.
+- **How we fixed it (Atomic SQL `UPDATE` + Deadlock-Safe Order):**
+  1. **Let Postgres do check + math in one statement (`ProductRepository.decrementStockIfAvailable`):**
+     Under the hood, it takes a short DB **row-level pessimistic lock** until commit.
+     ```sql
+     UPDATE products
+     SET quantity = quantity - :qty, version = COALESCE(version, 0) + 1
+     WHERE id = :id AND quantity >= :qty
+     ```
+     Postgres locks that row briefly, checks the **latest** committed stock (`quantity >= :qty`), subtracts `:qty`, and returns `1` row updated. It only returns `0` (triggering `400 Insufficient Stock`) when stock actually runs out.
+  2. **Sort cart items by `productId` (deadlock prevention — whenever you use pessimistic locks, always watch for deadlocks):** Since Postgres holds row locks until `@Transactional` commits, Buyer A ordering `[X, Y]` and Buyer B ordering `[Y, X]` can deadlock waiting on each other. Sorting `productId` ascending enforces a consistent lock order (`[X]` then `[Y]`), eliminating deadlocks and merging duplicate product rows in the same cart.
+  3. **Reserve stock last + `@Transactional` rollback:** Stock decrement runs right after saving `orders` and `outbox_events` so hot product row locks are held for the shortest window. If item `Y` fails stock check, `@Transactional` automatically rolls back `order`, `outbox_events`, and item `X`'s decrement.
+

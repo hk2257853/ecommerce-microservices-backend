@@ -28,11 +28,6 @@ export const options = {
 };
 
 export function setup() {
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Forwarded-For': '10.99.99.99',
-  };
-
   const userRes = http.post(
     'http://localhost:8080/api/users',
     JSON.stringify({
@@ -40,7 +35,12 @@ export function setup() {
       email: `chaos-${Date.now()}@test.local`,
       address: '123 Chaos Ave',
     }),
-    { headers }
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': `10.200.${Math.floor(Date.now() / 1000) % 250}.1`,
+      },
+    }
   );
 
   const productIds = [];
@@ -52,7 +52,12 @@ export function setup() {
         unitPrice: 19.99,
         quantity: 1000000,
       }),
-      { headers }
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': `10.201.${Math.floor(i / 200) + 1}.${(i % 200) + 1}`,
+        },
+      }
     );
     if (productRes.status === 201) {
       productIds.push(productRes.json('productId'));

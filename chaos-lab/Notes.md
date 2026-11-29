@@ -235,3 +235,14 @@ Testing results:
   - **Strict `POST` Non-Retry:** Nginx's `19` `502`s occurred only on in-flight `POST`s on Node B at the instant of `SIGKILL` (`+24,396` DB rows vs `24,395` `201`s = `1` order committed right before its socket closed). Not retrying `POST` avoids duplicate-execution risk while keeping the blast radius tiny (`0.07%`).
   - **Competing-Consumer Outbox Drain:** Node A (`:8081`) drained all `11,666` queued `PENDING` rows after load ended (`28,763 / 28,763` `SENT`, `100%` event delivery).
 
+- **Follow-up Fix (Scenario 6b — Eliminating Hot-SKU `409` Conflicts):**
+  - Earlier, optimistic `@Version` locking checked stock in Java memory, so simultaneous buyers ran into version mismatches and got rejected with `409` even when plenty of stock was still available. We moved the check and subtraction straight into Postgres via a single conditional update (sorted by product ID to prevent deadlocks), so valid concurrent orders succeed without stepping on each other.
+
+| Metric | Before Fix (Scenario 6 / 4) | After Fix (2 Nodes + Redis Active) | Improvement |
+| :--- | :--- | :--- | :--- |
+| **Flash-Sale `409` Conflicts (`traffic-blaster.js`)** | `2,076` (`~7.8%` rejected) | **`0`** (`0%` false conflicts) | **-100% (`2,076 -> 0`)** |
+| **Throughput & Latency (`traffic-blaster.js`)** | `213.20 req/s`, `p(95) = 237.58ms` *(Redis bypassed)* | **`201.20 req/s`**, **`p(95) = 266.92ms`** (`< 500ms` SLO) | **Sustained ~200+ req/s with full Redis checks** |
+| **`POST /api/orders` Statuses (`traffic-blaster.js`)** | `24,395` `201`, `2,076` `409`, `19` `502` *(Node B kill)*, `0` `429` | **`22,722` `201`** (`11,410` + `11,312`), `2,080` `429`, **`0` `409`**, `0` `5xx` | **100% of non-rate-limited orders succeeded** |
+| **Normal-Buyer Stock `409`s (`abuse-and-retry.js`)** | `159` stock `409`s (`3,137` `201`) | **`0` stock `409`s** (`3,704` `201`, `4,883` `429`, `0` duplicates) | **`100%` (`8,655/8,655`) checks passed** |
+| **Postgres & Outbox Integrity** | `+24,396` orders, `100%` `SENT` | **`+22,722` orders (`+3,743` in `abuse`), `111,168` `SENT`, `0` `PENDING`** | **Zero oversell, zero duplicates, `0` lost events** |
+
