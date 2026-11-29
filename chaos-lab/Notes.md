@@ -198,3 +198,40 @@ Testing results (Phase B — Dead Redis `cut-redis` → `restore-redis` mid-run)
 
    - **Note on DB Pool Queueing (`52` Waiting Threads at Peak):** At `100` VUs, `30` Tomcat threads held the `30` HikariCP connections while `~52` queued (`p95 = 1.19s`, `7` `503`s at `1500ms` timeout). Turned off `spring.jpa.show-sql` (`${SHOW_SQL:false}`) and `hibernate.format_sql` in `orders-service/src/main/resources/application.yml` so console SQL logging stops slowing down DB transactions and inflating pool wait time.
 
+6. **2 App Nodes Behind Nginx + Kill 1 Mid-Load (`chaos-nginx` + `:8081` + `:8082`)**
+   - **Test:** Run 2 stateless `orders-service` nodes (`:8081`, `:8082`) behind `chaos-nginx` (`:8080`, `least_conn`, `zone orders_backend 64k`, `max_fails=2 fail_timeout=5s`, strict non-retry on `POST`), then hard-kill Node B (`:8082`) mid-load during the `60 -> 100` VU surge.
+   - **Expected:** Nginx splits traffic ~50/50 before the kill, trips `max_fails=2` on crash with only a tiny `502` blip for mid-flight `POST`s, and shifts 100% of traffic to Node A (`:8081`); Node A's competing-consumer `OutboxRelay` (`SKIP_LOCKED`) drains all remaining outbox events with zero lost orders or Kafka events.
+
+| Panel | Healthy (Resilient) | Warning (Failover Blip) | Bad (Broken) |
+| :--- | :--- | :--- | :--- |
+| **App Nodes UP / DOWN** | Both `node-1` & `node-2` = `1` (`UP`), then `node-2` drops to `0` (`DOWN`) | Scrape delay before `node-2` shows `0` | Both nodes drop to `0` |
+| **Throughput per App Node (RPS)** | ~50/50 split (`node-1` & `node-2`), then `node-1` absorbs 100% | Brief dip while Nginx trips `max_fails=2` | `node-1` stalls or drops to `0` |
+| **HTTP Response Status Codes** | `201` + expected `409`, `0` `500`/`504` | Brief `502` spike (`< 1%`) on mid-flight `POST`s at crash time | Sustained `502`s (`fail_timeout` not tripping) or `500`s |
+| **Outbox Publish Rate & Pending Rows** | `node-1` keeps publishing; `pending` drains to `0` | `pending` spikes during surge then drains after load | `pending` stays stuck or rows lost |
+
+   - **Steps / Scripts:**
+     1. Ensure Docker stack (`chaos-nginx`, `chaos-prometheus`, `chaos-grafana`, `chaos-toxiproxy`, Postgres, Redis, Kafka) is running with Toxiproxy proxies (`25432`, `26379`).
+     2. Start two `orders-service` nodes (`SERVER_PORT=8081` and `SERVER_PORT=8082` with `DB_PORT=25432`, `REDIS_PORT=26379`).
+     3. Start load against Nginx (`:8080`), then hard-kill `:8082` ~45–55s in:
+        ```powershell
+        k6 run chaos-lab\load-tests\traffic-blaster.js
+        # ~48s in (second terminal):
+        $p = (Get-NetTCPConnection -LocalPort 8082 -State Listen | Select-Object -First 1).OwningProcess
+        Stop-Process -Id $p -Force
+        ```
+
+Testing results:
+| Metric | Observed Value |
+| :--- | :--- |
+| **Throughput (`traffic-blaster.js`)** | **`213.20 req/s`** (`26,691` HTTP reqs; `26,490` `POST /api/orders` iterations) |
+| **Latency** | **`avg = 122.61ms`**, **`p(95) = 237.58ms`**, `max = 1.14s` (`< 500ms` SLO passed) |
+| **`POST /api/orders` Statuses** | `24,395` `201 Created`, `2,076` `409 Conflict` (`@Version` contention), **`19` `502`**, `0` `429`, `0` `500`, `0` `504` |
+| **Nginx Upstream Split (`201` + `409` + `502`)** | **Node A (`:8081`):** `18,872` `201` + `1,628` `409` + `0` `502` · **Node B (`:8082`):** `5,523` `201` + `448` `409` + `19` `502` |
+| **Crash Blast Radius** | **`19 / 26,490` (`0.07%`)** `502`s on mid-flight `POST`s when Node B died; Nginx shifted 100% traffic to Node A |
+| **Postgres & Outbox Integrity** | `orders`: `16,468 -> 40,864` (**`+24,396`**) · `outbox_events SENT`: `4,367 -> 28,763` (**`+24,396`**, **`0` `PENDING`**, **`0` lost**) |
+
+- **Takeaways:**
+  - **Scale + Latency:** Turning off `show-sql` and adding a second node pushed throughput from `~82–94 req/s` (`p95 ~1.19–1.51s`) to **`213.2 req/s` (`p95 = 237.58ms`)** with `0` `500`s and `0` `504`s.
+  - **Strict `POST` Non-Retry:** Nginx's `19` `502`s occurred only on in-flight `POST`s on Node B at the instant of `SIGKILL` (`+24,396` DB rows vs `24,395` `201`s = `1` order committed right before its socket closed). Not retrying `POST` avoids duplicate-execution risk while keeping the blast radius tiny (`0.07%`).
+  - **Competing-Consumer Outbox Drain:** Node A (`:8081`) drained all `11,666` queued `PENDING` rows after load ended (`28,763 / 28,763` `SENT`, `100%` event delivery).
+
