@@ -1,0 +1,7 @@
+**Yes — that was literally what "SysAdmin" and "2 AM deploy nights" used to be.**
+
+- **Pre-Docker / Pre-K8s (early 2000s–2014):** Engineers SSH'd into each server one by one, installed Java manually, copied the `.jar`/`.war`, edited `nginx.conf` by hand, and restarted services on Server 1, then Server 2, then Server 3 — usually at 2 AM so users wouldn't notice.
+- **When a server crashed at 3 AM:** Nobody moved traffic automatically. Someone got paged, woke up, logged in, and restarted the process or provisioned a new VM by hand.
+- **The shift:** Docker solved *"works on my machine"* (2013), and Google open-sourced **Kubernetes** (2014, based on their internal Borg system) to automate the 3 AM server-babysitting.
+
+Now you get the exact same reliability with one YAML file and zero 2 AM SSH sessions.

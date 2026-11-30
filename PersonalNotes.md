@@ -35,6 +35,8 @@
 - [Multi-Instance Service Architecture](#multi-instance-service-architecture-nginx--multiple-app-nodes)
 - [Hot-SKU Stock Contention (Atomic Stock Updates)](#hot-sku-stock-contention-why-optimistic-locking-rejected-valid-orders--how-we-fixed-it)
 - [Duplicate-Order Guarantee (DB Idempotency Fallback)](#duplicate-order-guarantee-zero-duplicates-even-when-redis-fails-open)
+- [Docker vs Kubernetes (Beyond a Single Server)](#docker-vs-kubernetes-beyond-a-single-server)
+- [Kubernetes Readiness (Interview Core)](#kubernetes-readiness-interview-core)
 
 ---
 
@@ -1401,5 +1403,43 @@ Same pattern applies to Kafka publish failures, cache misses, etc.
   2. **Layer 2 — Postgres (safety net):** Added `UNIQUE (idempotency_key)` on `orders` (`V3` Flyway migration). If Redis fails open or expires a key, Postgres rejects the duplicate insert and returns the original `201` order instead.
   3. **Why `OrderPersistenceService` owns `@Transactional`:** Postgres aborts a transaction the moment a unique-key error happens, so the failed insert must roll back first before `OrderService` opens a fresh read to return the winning order (and keeps Redis waits from holding DB connections).
   4. **Lifecycle:** `Redis SETNX ("PROCESSING")` → `Postgres commit (orders + idempotency_key)` → `Redis save (201 JSON)` *(caching after DB commit ensures we never cache a rolled-back order).*
+
+---
+
+## Docker vs Kubernetes (Beyond a Single Server)
+
+- **Docker:** Packs your app and runs it cleanly on **one machine**.
+- **Kubernetes (K8s):** Runs those containers across a **fleet of machines (a cluster)** and acts like an **automated operations team** so nothing needs manual babysitting.
+
+What Kubernetes adds on top of Docker (mapped to our `chaos-lab` setup):
+
+1. **Smart placement (Scheduling):** Picks which server has free CPU/RAM for each `orders-service` container (`Pod`), and spreads replicas across *different* servers so one dead machine doesn't take down both copies.
+2. **Self-healing across machines:** Docker (`restart: unless-stopped` in `chaos-lab/docker-compose.yml`) only restarts containers on the *same* machine — if that whole machine dies, the app stays dead. K8s watches both the app (`livenessProbe`) and the server, and moves dead Pods onto healthy servers automatically.
+3. **Built-in load balancing & service discovery:** Instead of hardcoding `:8081` and `:8082` in Nginx, a K8s **`Service`** gives constantly changing Pod IPs one fixed DNS name (e.g. `http://orders-service`) and routes traffic only to Pods passing `readinessProbe`.
+4. **Zero-downtime rolling deploys:** Replaces Pods one by one — boot new Pod → wait for `/actuator/health/readiness` → drain old Pod (`preStop` + Spring's `20s` graceful shutdown) → repeat, halting automatically if the new version crashes.
+5. **Auto-scaling (`HPA` — Horizontal Pod Autoscaler):** Watches CPU/RAM (or RPS metrics) during traffic spikes and spins up extra `orders-service` Pods automatically, then scales down afterward.
+6. **Central config & secrets (`ConfigMap` / `Secret`):** Injects settings (`REDIS_HOST`, `KAFKA_BOOTSTRAP_SERVERS`) and passwords (`DB_PASSWORD`) at startup so secrets stay out of Docker images and Git.
+
+- **One-line summary:** *Docker builds and isolates **one container**; Kubernetes decides **where** containers run, **keeps them healthy** when servers fail, **routes traffic** to healthy ones, **updates** them without downtime, and **scales** them under load.*
+
+---
+
+## Kubernetes Readiness (Interview Core)
+
+- **Nginx Ingress vs K8s Service:** In production, Nginx (Ingress — public entry point) still handles HTTPS, domain routing, and edge rate limits; K8s Service handles internal Pod discovery and health-checked routing.
+- **Container basics (`Dockerfile`):**
+  - **Heap cap (`MaxRAMPercentage=75%`):** Leaves ~25% RAM headroom for JVM overhead so the OS doesn't `OOMKilled` *(kill container for excess RAM)*.
+  - **`exec java` (PID 1):** Ensures K8s `SIGTERM` reaches Spring Boot directly instead of being swallowed by a shell wrapper.
+- **Probes (most asked K8s question):**
+  - **`readinessProbe` *(ready for traffic?)*:** Checks `db` + app state, **excludes Redis** so our fail-open fallback keeps serving orders if Redis goes down.
+  - **`livenessProbe` *(process deadlocked?)*:** Never checks DB/Redis, so a brief DB blip doesn't cause a `CrashLoopBackOff` *(cluster-wide restart storm)*.
+  - **`startupProbe`:** Gives slow JVM + Flyway startups breathing room before `livenessProbe` kicks in.
+- **Zero-downtime deploy lifecycle:**
+  `Pod Terminating → preStop (5s wait) → K8s removes Pod from Service → Spring graceful drain (20s) → SIGKILL (30s)`
+  *(why: `5s` lets K8s stop sending new checkouts before Tomcat stops accepting them; `30s > 5s + 20s` protects in-flight orders).*
+- **Scaling & availability trade-offs:**
+  - **`HPA` *(auto-scale Pods)* vs DB limits:** `maxReplicas × DB pool` (`3 × 25 = 75`) must stay below Postgres `max_connections` (`100`). Scaling further requires `PgBouncer` *(shared DB pooler)*.
+  - **`PDB` *(min live Pods)*:** `minAvailable: 1` stops node upgrades from killing all Pods at once.
+  - **`Deployment` vs `StatefulSet`:** Stateless `orders-service` = `Deployment` (interchangeable Pods); Postgres/Kafka = `StatefulSet` (sticky names + persistent disks) or managed cloud services.
 
 

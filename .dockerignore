@@ -1,0 +1,28 @@
+# Ignore VCS, IDE, build outputs, local chaos stack, logs, and scratch files
+.git
+.gitignore
+.gradle
+**/build
+**/bin
+.vscode
+.idea
+*.iml
+
+logs/
+chaos-lab/
+control-center-ui/
+AiProject/
+LinkedIn Posts/
+showcase/
+.playwright-mcp/
+.pytest_cache/
+
+.env
+.env.*
+*.env
+*.7z
+*.zip
+*.tar.gz
+*.md
+TODO
+

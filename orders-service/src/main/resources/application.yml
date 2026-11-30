@@ -2,7 +2,7 @@ spring:
   application:
     name: ordersservice
   profiles:
-    active: dev
+    active: ${SPRING_PROFILES_ACTIVE:dev}
   lifecycle:
     timeout-per-shutdown-phase: 20s
 
@@ -16,7 +16,7 @@ spring:
       timeout: 200ms
   
   kafka:
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       acks: all
       retries: 1
@@ -35,8 +35,8 @@ spring:
   datasource:
     hikari:
       connection-timeout: 1500
-      maximum-pool-size: 30
-      minimum-idle: 10
+      maximum-pool-size: ${DB_POOL_SIZE:30}
+      minimum-idle: ${DB_MIN_IDLE:10}
       idle-timeout: 300000
       max-lifetime: 1200000
 
@@ -81,9 +81,14 @@ management:
         include: health, info, metrics, prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: ${HEALTH_SHOW_DETAILS:always}
       probes:
         enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState, db
     prometheus:
       enabled: true
   metrics:
