@@ -129,6 +129,16 @@ flowchart TD
   - **`live`**: Proxies requests directly to the live Spring Boot and FastAPI backend instances, with real-time SSE streaming for token-by-token generation and live TTFT (Time-to-First-Token) display.
   - **`sim`**: Standalone in-memory simulator that replicates rate limits, idempotency checks, Kafka feeds, RAG scoring, and LangGraph HITL approval flows without needing running infrastructure.
 
+### 4. Breaking Things on Purpose: The Chaos Lab (`chaos-lab`)
+> *Ever wondered how a backend actually survives **500K to millions of orders a day** when everything starts catching fire at once—Redis stalls, Postgres slows to a crawl, Kafka dies mid-checkout, or an app server crashes right in the middle of a flash sale?*
+>
+> **That’s what `chaos-lab` is built to prove.** Instead of hoping `orders-service` holds up in production, we threw **k6** flash-sale swarms, **Shopify Toxiproxy** network faults, and live `SIGKILL` node crashes at a 2-node **Nginx** cluster—watching every bottleneck bleed on **Prometheus + Grafana** and hardening the system until it refused to buckle:
+
+- **Redis Meltdown → Zero Stalled Threads**: Injecting `500ms` lag or cutting Redis completely trips a Resilience4j circuit breaker + PostgreSQL `idempotency_key` fallback (`0` timeouts, `0` duplicate orders).
+- **Kafka Blackout → Zero Dropped Events**: Stopping the broker mid-traffic buffers writes durably via a `SKIP_LOCKED` Transactional Outbox and delivers `100%` (`4,367 / 4,367`) on recovery.
+- **Node Crash + Hot-SKU Storms → `200+ req/s` Sustained**: Killing a live node mid-surge leaves only a `0.07%` in-flight blip, while atomic SQL stock updates crush flash-sale `409` conflicts from **`2,076 → 0`**.
+- 🔥 **Explore the full architecture, benchmarks & chaos playbooks:** [**chaos-lab/README.md**](./chaos-lab/README.md)
+
 ---
 
 ## 🧭 Design Decisions & Roadmap
@@ -177,17 +187,33 @@ npm run dev
 ```
 *Open in your browser: [http://localhost:5173/](http://localhost:5173/)*
 
+### Container & Kubernetes (Optional)
+```powershell
+# 1. Build multi-stage image from repo root
+docker build -f orders-service/Dockerfile -t orders-service:latest .
+
+# 2. Deploy to Kubernetes (update ConfigMap/Secret in k8s/orders-service.yaml for your DB/Redis/Kafka)
+kubectl apply -f k8s/orders-service.yaml
+kubectl get pods -w
+
+# 3. Port-forward Service and check readiness probe
+kubectl port-forward svc/orders-service 18080:80
+# http://localhost:18080/actuator/health/readiness
+```
+
 ---
 
 ## 📁 Repository Layout
 
 ```text
-├── orders-service/         # Spring Boot 3 Commerce Service (Port 8080)
+├── orders-service/         # Spring Boot 3 Commerce Service + Dockerfile (Port 8080)
 ├── notification-service/   # Kafka Consumer Microservice (Port 8081)
 ├── common/                 # Shared Java DTOs (OrderCreatedEvent)
+├── k8s/                    # Kubernetes manifests (Deployment, Service, HPA, PDB, ConfigMap, Secret)
+├── chaos-lab/              # Multi-node Nginx, Toxiproxy, Prometheus, Grafana & k6 load tests
 ├── control-center-ui/      # React + Vite + Tailwind Mission Control (Port 5173)
 ├── AiProject/              # Standalone AI Platform (github.com/hk2257853/genai-service-platform)
-└── docker-compose.yml      # Local dev infra (Postgres, Redis, Kafka, Kafka-UI)
+└── orders-service/docker-compose.yml  # Local dev infra (Redis, Kafka, Kafka-UI)
 ```
 
 ---

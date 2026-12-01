@@ -1426,7 +1426,9 @@ What Kubernetes adds on top of Docker (mapped to our `chaos-lab` setup):
 
 ## Kubernetes Readiness (Interview Core)
 
-- **Nginx Ingress vs K8s Service:** In production, Nginx (Ingress — public entry point) still handles HTTPS, domain routing, and edge rate limits; K8s Service handles internal Pod discovery and health-checked routing.
+- **Request flow (`Ingress` + `Service` + `Deployment`):**
+  `Internet → Nginx (Ingress: HTTPS, domain routing, rate limit) → K8s Service (routes to healthy Pods) → K8s Deployment (keeps 2+ Pods alive & scaled)`
+  *(Nginx = public front door + routing; K8s = keeps the app servers alive, scaled, and balanced behind it).*
 - **Container basics (`Dockerfile`):**
   - **Heap cap (`MaxRAMPercentage=75%`):** Leaves ~25% RAM headroom for JVM overhead so the OS doesn't `OOMKilled` *(kill container for excess RAM)*.
   - **`exec java` (PID 1):** Ensures K8s `SIGTERM` reaches Spring Boot directly instead of being swallowed by a shell wrapper.
