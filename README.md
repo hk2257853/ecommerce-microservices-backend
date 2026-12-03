@@ -10,7 +10,7 @@
 
 ## 🎬 NexusOps Studio Showcase Walkthrough
 
-https://github.com/user-attachments/assets/08427a0d-0896-4b5b-bda8-18794506af79
+https://github.com/user-attachments/assets/e2881fdd-4972-496e-8b15-c4de6a8b7ab5
 
 > 🎥 **2-Minute Walkthrough** — *A comprehensive tour of NexusOps Studio highlighting Java Spring Boot commerce transactions, Redis Lua rate limiting, Kafka event feeds, and Python FastAPI GenAI pipelines.*
 
