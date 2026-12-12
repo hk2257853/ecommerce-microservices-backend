@@ -6,6 +6,10 @@
 - [Spring Data JPA Repository](#spring-data-jpa-repository)
 - [Service Layer Architecture](#service-layer-architecture)
 - [Automated Testing](#automated-testing)
+- [Database Indexes](#database-indexes)
+- [N+1 Query Problem](#n1-query-problem)
+- [EXPLAIN ANALYZE](#explain-analyze)
+- [Optimistic vs Pessimistic Locking](#optimistic-vs-pessimistic-locking)
 - [Flyway Database Migrations](#flyway-database-migrations)
 - [Redis Caching](#redis-caching)
   - [Annotations](#annotations)
@@ -14,9 +18,9 @@
   - [Cache Stampede](#cache-stampede)
   - [When NOT to Cache](#when-not-to-cache)
   - [Mental Model](#mental-model)
-  - [Places to Cache](#places-to-do-caching)
+  - [Places to Cache](#places-to-cache)
   - [CacheManager](#cachemanager)
-  - [In-Memory vs Redis](#in-memory-cache-vs-redis)
+  - [In-Memory vs Redis](#in-memory-vs-redis)
 - [Idempotency](#idempotency)
 - [Logging Conventions](#logging-conventions)
 - [Exception Handling](#exception-handling--when-to-throw-swallow-rethrow)
@@ -42,11 +46,16 @@
 
 ## Project Initialization
 
-Initialised project using spring initializr. - https://start.spring.io/
-Initially it just had SpringBootApplication.
-The endponits were defined in seperate classes (RestController).
+Initialised project using Spring Initializr (`https://start.spring.io/`).
 
-Project Structure:
+Run command:
+`./gradlew bootRun`
+
+- `com.h2database:h2` — in-memory DB, great for testing
+- PostgreSQL setup: install PostgreSQL, create database, add DB credentials in `application.yml`
+
+## Project Structure
+
 * **config:** app setup (DB config, beans, configs like CORS, etc.), no business logic
 * **controller:** handles API requests and sends responses
 * **dto:** API input/output objects (what client sends and receives), keeps API separate from DB
@@ -57,35 +66,14 @@ Project Structure:
 * **repository:** interacts with DB (CRUD operations via JPA, no SQL needed usually)
 * **service:** contains business logic, sits between controller and repository
 
-Run command:
-./gradlew bootRun
+### Codebase Conventions
+- Prefer constructor injection over `@Autowired` field injection.
+- Use Lombok (e.g. `@Builder`), factory pattern for order creation, and response mappers with non-null fields to avoid sending `null` in responses.
+- `boolean` vs `Boolean` null-safety:
+  - `boolean myMethod() { return true; }` — primitive, never null, direct check is safe
+  - `Boolean redisTemplate.delete()` — boxed object, can be null, use `Boolean.TRUE.equals(...)`
 
-com.h2database:h2 - in memory db, great for testing
-
-Postgres db setup: 
-- Install postgresql
-- Create database
-- Add application.yml with db credentials
-
-Next steps:
-1. Study the current codebase to understand the structure and functionality. Verify if things like ORM are properly used - done
-2. Add Swagger - done. Really have a lot of trouble due to version conflicts and .gradle cache issues
-3. Attach db - done
-* Setup is completed. 
-4. Now I need a proper project plan - created the design by chatting with claude and implemented the design with windsurf terminal.
-5. Look like we not taking advantage of libraries we added like lombok - done we using it now
-6. verify and study the codebase if it's as per the MVP_design.
-damn the output is too good. Done
-7. switch to constructor injection instead of autowired - done
-8. Design patterns in the current code (make sure we not overdoing) - stuff like builder (lombok), factory pattern for create order. TODO: factory part and learn .map(OrderItemRequest::getProductId) - NOTE: gotta practice stream well
-Additionally added response mappers along with not null in response java files (to avoid sending null in response) - reduced code significantly.
-boolean myMethod() { return true; }  // primitive, never null, direct use fine
-Boolean redisTemplate.delete()       // object, can be null, use Boolean.TRUE.equals()
-10. add automated testing... unit test and repository test for now. 
-Integration test - It tests multiple layers of your app working together end-to-end (HTTP → controller → service → database), as opposed to a unit test which tests a single class in isolation. 
-NOTE: all this is on h2 not real db.
-9. logger?
-Enough. Move to next phase! Will build the endpoints as required. also i can do mass entries via sql.
+## API Design Best Practices
 
 **1. Nouns not verbs**
 `/orders` not `/createOrder` or `/getOrders`
@@ -122,13 +110,7 @@ Enough. Move to next phase! Will build the endpoints as required. also i can do 
 
 These 8 will cover 90% of real world API design conversations. The order endpoints you just designed follow all of them correctly.
 
-
-Data Migration: Since you're changing from the current simple Order structure to the new relational model, should I:
-Drop and recreate tables (ddl-auto=update will handle this) -> for this project this works.
-Or do you want me to create data migration scripts? -> TODO: gotta learn this later, look imp in real life.
-
-/*
-Spring Data JPA Repository Notes: (TODO: current notes is not very useful, kinda confusing)
+## Spring Data JPA Repository
 
 - Extends JpaRepository → gives built-in CRUD methods (save, findById, delete, etc.)
 - No implementation needed → Spring generates queries automatically using ORM
@@ -176,8 +158,8 @@ Spring Data JPA Repository Notes: (TODO: current notes is not very useful, kinda
 - Notes:
   - GROUP BY / COUNT / SUM → use @Query (not supported in method names)
   - @Repository is optional (auto-detected by Spring)
-*/
 
+## Service Layer Architecture
 
 Service file main structure:
 validate, eg check if user exists
@@ -186,53 +168,16 @@ save the entity
 build the response and return it (if it's a list n all ofcourse have to use stream n stuff)
 another thing is all validations — check if product exists, check if stock is sufficient, etc. happen in the service layer, not in the factory n all.
 
-Automated testing (unit test and repository test):
-**Entity tests**
-Only test your own lifecycle methods — `@PrePersist`, `@PreUpdate`. Don't test Lombok generated code like getters, setters, constructors.
+## Automated Testing
 
-**Repository tests**
-Only test custom query methods you defined yourself — like `findByEmail`, `existsByEmail`, `findByUserId`. Don't test built-in JPA methods like `findById`, `save`, `delete`, `count`.
-
-**Service tests**
-Test every branch in your business logic — happy path and every `if`/`throw` in the method. Mock all dependencies so no real DB calls happen. Verify interactions to confirm the right methods were called or skipped.
-
----
-
-**Unit test — core idea**
-
-You're testing one class in isolation. All its dependencies are **faked (mocked)** — you don't want real DB calls, real network calls, nothing. Just test the logic of that one class.
-
-Three steps every time — AAA:
-- **Arrange** — set up your mocks, create input data
-- **Act** — call the method you're testing
-- **Assert** — verify the output is what you expected
-
----
-
-**Mockito — one idea**
-
-When your service calls `userRepository.findById(1L)`, in a unit test there's no real DB. So you tell Mockito:
-
-> "When findById is called with 1L, pretend to return this user object"
-
-That's it. You control what the dependency returns.
-
----
-
-**Repository test — core idea**
-
-Here you're not mocking anything. You're testing that your JPA query methods actually work against a real (in-memory) DB.
-
-`@DataJpaTest` spins up a lightweight H2 in-memory DB, you insert some data, call your repository method, and verify it returns the right thing.
-
----
-
-**The distinction:**
-
-- Unit test — does my **business logic** work correctly?
-- Repository test — does my **query** return the right data?
-
-That's all there is at a high level. Clear?
+- **Unit test (`Service` tests):** Test one class in isolation with mocked dependencies — no real DB or network calls.
+  - Follow **AAA**: **Arrange** (set up mocks/inputs) → **Act** (call method) → **Assert** (verify output).
+  - **Mockito:** Control dependency returns (e.g., *"when `findById(1L)` is called, return this user"*).
+  - Test every branch (happy path + every `if`/`throw`) and verify interactions.
+- **Repository test (`@DataJpaTest`):** No mocking — spins up a lightweight H2 in-memory DB to verify custom query methods (`findByEmail`, `existsByEmail`, `findByUserId`). Don't test built-in JPA methods (`findById`, `save`, `delete`, `count`).
+- **Entity tests:** Only test your own lifecycle methods (`@PrePersist`, `@PreUpdate`), not Lombok-generated getters, setters, or constructors.
+- **Integration test:** Tests multiple layers working together end-to-end (`HTTP → controller → service → database`). *(Runs on H2 in-memory DB in tests, not real DB.)*
+- **The distinction:** Unit test = does **business logic** work? Repository test = does the **query** return the right data?
 
 
 GET /api/products with pagination, sort and filter
@@ -263,11 +208,11 @@ validate — just check schema matches entities, throw error if not
 spring.jpa.show-sql=true
 Prints every SQL query Hibernate runs to the console. You've been seeing this — all those Hibernate: select...insert... lines in your logs.
 
-ring.sql.init.mode=never
+spring.sql.init.mode=never
 Don't run data.sql on startup. You override this to always in application-dev.properties so seed data only loads in dev.
 
 
-Database Indexes
+## Database Indexes
 What it does: Builds a sorted data structure (B-tree by default) so DB finds rows fast without scanning the whole table.
 
 CREATE INDEX idx_order_item_order_id ON order_items(order_id);
@@ -295,7 +240,7 @@ Auto-indexed (no action needed):
 Golden rule: don't add indexes preemptively. Use EXPLAIN ANALYZE in PostgreSQL to spot slow sequential scans, then add indexes based on actual performance data. Additionally people might add index when actual slowness is reported.
 
 
-N+1 Query Problem
+## N+1 Query Problem
 Happens when you load a list of entities and then access a lazy-loaded relation in a loop.
 
 Example:
@@ -318,8 +263,9 @@ Fix: JOIN FETCH loads everything in one query
 Rule: don't fix it preemptively, confirm it's actually happening via SQL logs first.
 
 
-PLAN:
-EXPLAIN ANALYZE - shows how PostgreSQL executes a query and actual performance metrics
+## EXPLAIN ANALYZE
+
+Shows how PostgreSQL executes a query and actual performance metrics.
 
 Usage:
 EXPLAIN ANALYZE SELECT * FROM products WHERE name LIKE '%phone%';
@@ -340,9 +286,7 @@ Workflow:
 
 It's basically what i did in pl sql once.
 
-Introduced product quantity thus need to handle simultaneous updates to the same product.
-
-Optimistic vs Pessimistic Locking
+## Optimistic vs Pessimistic Locking
 
 Problem both solve: two transactions updating the same row simultaneously
 
@@ -380,7 +324,7 @@ Lock held until transaction commits, others block.
 When to use which:
 - Low conflict, read-heavy → Optimistic
 - High conflict guaranteed (flash sales, limited tickets) → Pessimistic
-- Distributed systems / microservices → Optimistic (pessimistic locks don't cross service boundaries). TODO: study locking and rollback mechanisms in distributed systems.
+- Distributed systems / microservices → Optimistic (pessimistic locks don't cross service boundaries).
 - Must never fail, short critical section → Pessimistic
 - Long operations → Optimistic (can't hold locks too long)
 
@@ -415,8 +359,7 @@ When to use? Multiple DB writes in one operation
 - In the context of order creation, this means that if any part of the process fails (e.g., stock update, order creation, order item creation), all changes are rolled back, preventing partial updates.
 
 
-I added a new column quantity to products thus i need to create a new migration file to add this column to the database.
-### Flyway Notes
+## Flyway Database Migrations
 
 Version control for DB schema — runs numbered SQL files automatically on startup and tracks them in `flyway_schema_history`.
 
@@ -485,15 +428,15 @@ Will have to acctually see the end point behavior - if such spikes are often, th
 ### Mental model
 Cache-aside: check cache → if miss, hit DB → populate cache → evict on writes
 
-# Places to do caching:
+### Places to Cache
 Service
 Not controller (caches before validation)
 Repository - same query gets reused across multiple services
 
-# CacheManager
+### CacheManager
 - will allow me to access cache in other places like in another service file if needed.
 
-In memory cache vs Redis:
+### In-Memory vs Redis
 - In memory cache is faster but only available in the current application instance
 - Redis is slower but available across multiple application instances and can be shared across multiple applications (distributed system, multiple backend instances - inmemory cache will be out of sync)
 - Additionally redis gives extra durability (if backend crashes, cache is not lost)
@@ -545,7 +488,6 @@ Request → get(key) from Redis
 ### Rule of thumb
 If something goes wrong at 2am, can you debug it from logs alone? If no, add more logs.
 
-```markdown
 ## Exception Handling — When to throw, swallow, rethrow
 
 ### Throw
@@ -586,7 +528,6 @@ Convert low-level exception to a meaningful one.
 - Cleanup / optional → swallow + log
 - Cleanup but caller must know → catch + rethrow
 - Low-level exception leaking up → wrap + rethrow
-```
 
 ## Load Testing
 
@@ -638,7 +579,7 @@ http_reqs: 1200 total, 40/s throughput
 - Connection pool size (`maximum-pool-size` in yml) is often first bottleneck
 
 
-*Rate Limiting — Personal Notes*
+## Rate Limiting
 
 ---
 
@@ -859,25 +800,10 @@ Consumer C (instance 3) → Partition 2
 All 3 processing in parallel. Add 4th instance → sits idle, no partition left.
 Add 4th partition → 4th instance activates.
 
-All 3 processing in parallel. Add a 4th consumer → sits idle, no partition left.
-
 #### Message Ordering
 - Ordering guaranteed WITHIN a partition, not across partitions
 - If order matters (e.g. order events for same orderId) → use same partition key
 - `kafkaTemplate.send(topic, key, event)` — same key = same partition
-
-#### At-least-once vs Exactly-once
-- Kafka default = at-least-once — consumer could process same message twice
-  (e.g. consumer crashes after processing but before committing offset - so not marked as read)
-- Exactly-once = possible but complex, requires idempotent consumers
-- Practical fix: make your consumer idempotent — processing same message twice
-  has no extra effect (e.g. check if notification already sent before sending)
-
-#### Consumer Lag
-- Gap between latest message in topic and what consumer has processed
-- High lag = consumer falling behind producer
-- Visible in Kafka UI → Consumer Groups tab
-- Fix: add more consumers (up to partition count) or optimize consumer logic
 
 
 ## More on Kafka
@@ -983,20 +909,16 @@ The producer configuration `acks` (acknowledgments) controls the trade-off betwe
 
 ### Delivery Semantics
 
-Delivery semantics define the delivery guarantees between the producer, broker, and consumer. In any distributed system, networks can fail, leading to retries and potential duplicates or losses. The three primary modes are:
-
-1.  **At-most-once**: Messages are written or read once, but may be lost on failure (e.g., consumer commits offsets *before* processing is complete).
-2.  **At-least-once**: Messages are guaranteed to be delivered and processed, but duplicate messages may occur (e.g., consumer commits offsets *after* processing, but fails before the commit finishes, causing a replay on restart).
-3.  **Exactly-once**: Messages are processed exactly once, even in the event of failures, using Kafka's Transactions API and idempotent producers. This comes with a performance penalty (~30% throughput drop) and complex setup.
+Delivery semantics define the guarantees between producer, broker, and consumer when networks fail or retries happen:
 
 | Mode | How | Risk | Use when |
 |---|---|---|---|
 | **At-most-once** | Consumer commits offset before processing. | Data loss. | Log collection, metrics. |
-| **At-least-once** | Consumer commits offset after processing. | Duplicates. | Most production systems. |
-| **Exactly-once** | Idempotent producer + Transactions API. | ~30% performance penalty. | Financial/payment processing, inventory. |
+| **At-least-once** | Consumer commits offset after processing (replay on crash). | Duplicates. | Most production systems. |
+| **Exactly-once** | Idempotent producer + Transactions API. | ~30% throughput penalty. | Financial/payment processing, inventory. |
 
 **Practical Approach for Production:**
-Rather than paying the performance penalty of exactly-once transactions, standard practice is to use **at-least-once** delivery paired with **idempotent consumers** (de-duplication at the application/database layer).
+Rather than paying the performance penalty of exactly-once transactions, standard practice is **at-least-once** delivery paired with **idempotent consumers** (de-duplication at the application/database layer, e.g. checking if a notification was already sent before sending).
 
 **How to Implement Idempotent Consumers:**
 *   **Database Level**: Use unique constraints (e.g., on a unique `event_id`) and perform `INSERT ... ON CONFLICT DO NOTHING` or upsert queries to ignore duplicate events.
@@ -1015,7 +937,7 @@ Rather than paying the performance penalty of exactly-once transactions, standar
 *   **Crashes before Offset Commit**: If a consumer crashes after processing a message but before committing its offset to Kafka, the new consumer taking over the partition will read the same message again. This requires idempotent consumers.
 *   **Slow Processing & Rebalances**: If a consumer takes too long to process a batch of messages (exceeding `max.poll.interval.ms`), the broker assumes the consumer has hung or died. The broker kicks it out of the group and triggers a partition rebalance.
     *   *Fix*: Increase `max.poll.interval.ms` or reduce the maximum number of records returned in a single poll (`max.poll.records`).
-*   **Consumer Lag**: When the rate of incoming messages exceeds the rate at which the consumer processes them.
+*   **Consumer Lag**: Gap between the latest message in a topic and what the consumer has processed (visible in Kafka UI → Consumer Groups tab).
     *   *Fix*: Scale out by adding more consumer instances to the group (up to the partition count) or optimize the consumer's processing logic.
 *   **Partition Rebalances**: A rebalance occurs when the partition assignment changes within a consumer group.
     *   *Triggers*: A consumer joins or leaves the group, a consumer crashes or fails to send heartbeats within `session.timeout.ms`, or new partitions are added.
@@ -1079,7 +1001,6 @@ Backend/                        ← root (has settings.gradle + gradlew)
 - Notification-service can crash without affecting order creation
 - Deploy and scale independently
 
-```markdown
 ## Distributed Systems — SDE-2 Concepts
 
 ### Service Communication
@@ -1253,9 +1174,7 @@ You don't need 2PC (two-phase commit) — too slow, too complex for microservice
 | **Read Replicas** | Diverts read load away from primary DB to secondary read-only nodes |
 | **Database Sharding** | Horizontally partitions database rows across multiple servers using a shard key |
 | **CQRS** | Segregates write (Command) and read (Query) paths to scale them independently |
-```
 
-```markdown
 ## Distributed Systems — How Our Implementations Change at Scale
 
 ### Redis Caching in Distributed Setup
@@ -1295,10 +1214,7 @@ Fix: move state to Redis (you already did this with Lua scripts).
 Redis-based rate limiter = correct across all instances.
 
 Problems at scale:
-- **Redis goes down** — rate limiter fails. Two strategies:
-  - Fail open — allow all requests (availability > correctness)
-  - Fail closed — block all requests (correctness > availability)
-  - Your call based on use case. APIs usually fail open.
+- **Redis goes down** — fail open (allow requests, availability > correctness; usual for APIs) vs fail closed (block all).
 - **Rate limit per user vs per IP** — in multi-service setup, user identity
   comes from JWT. API Gateway is better place for rate limiting than individual services.
 - **Different limits per service** — API Gateway handles this centrally
@@ -1354,7 +1270,6 @@ try {
 
 You already do this in `IdempotencyService` — Redis fails → log → return null → proceed.
 Same pattern applies to Kafka publish failures, cache misses, etc.
-```
 
 ---
 
